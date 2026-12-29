@@ -1,0 +1,10 @@
+name = "membertest"
+main = "src/worker.js"
+compatibility_date = "2026-12-29"
+workers_dev = true
+
+[[d1_databases]]
+binding = "DB"
+database_name = "membertest"
+database_id = "799493f1-f563-417e-bd49-41dafc301371"
+migrations_dir = "migrations"
