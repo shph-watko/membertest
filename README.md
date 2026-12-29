@@ -6,9 +6,9 @@
 
 - GitHub repository: `shph-watko/membertest`
 - Worker เป้าหมาย: `membertest`
-- D1 ที่ต้องใช้: `membertest-db` (ยังสร้างไม่ได้เนื่องจาก Cloudflare account ถึงขีดจำกัด D1 10 ฐานข้อมูล)
+- D1: `membertest` (ใช้ตารางแยก prefix `mt_` เพื่อไม่ชนกับตารางเดิมในฐานข้อมูล)
 - Entry point: `src/worker.js`
-- Schema: `migrations/0001_initial.sql`
+- Schema: `migrations/0001_initial.sql` (สร้างตาราง `mt_members`, `mt_sessions`, `mt_identity_requests`)
 
 ## ความสามารถในรุ่นแรก
 
@@ -43,10 +43,10 @@
 
 ### 1. D1
 
-สร้างฐานข้อมูลแยกชื่อ `membertest-db` และผูกเข้ากับ Worker `membertest` ด้วย Binding name:
+สร้างฐานข้อมูลแยกชื่อ `membertest` และผูกเข้ากับ Worker `membertest` ด้วย Binding name:
 
-- Binding: `DB`
-- Database: `membertest-db`
+- Binding: `DB` → database `membertest`
+- Database: `membertest`
 
 จากนั้นรัน SQL ใน `migrations/0001_initial.sql` กับฐานข้อมูลนั้น
 
