@@ -6,7 +6,9 @@
 
 - GitHub repository: `shph-watko/membertest`
 - Worker เป้าหมาย: `membertest`
-- D1: `membertest` (ใช้ตารางแยก prefix `mt_` เพื่อไม่ชนกับตารางเดิมในฐานข้อมูล)
+- D1: `membertest` — ผูกกับ Worker ด้วย Binding `DB` แล้ว
+- Migration `0001_initial.sql`: รันสำเร็จ สร้างตาราง `mt_members`, `mt_identity_requests`, `mt_sessions` โดยไม่แก้ไขตารางเดิม
+- Worker: อัปโหลดรุ่นใหม่แล้ว แต่ `workers.dev` ยังปิดอยู่เพื่อรอการตั้งค่า IDCHOICE และตรวจทาน Privacy Notice
 - Entry point: `src/worker.js`
 - Schema: `migrations/0001_initial.sql` (สร้างตาราง `mt_members`, `mt_sessions`, `mt_identity_requests`)
 
@@ -43,7 +45,7 @@
 
 ### 1. D1
 
-สร้างฐานข้อมูลแยกชื่อ `membertest` และผูกเข้ากับ Worker `membertest` ด้วย Binding name:
+ใช้ D1 `membertest` ที่เตรียมไว้และผูกเข้ากับ Worker `membertest` ด้วย Binding name:
 
 - Binding: `DB` → database `membertest`
 - Database: `membertest`
@@ -80,7 +82,7 @@ IDCHOICE Base URL ที่อ้างอิงจากเอกสาร: `ht
 
 ### 4. เปิด URL ของ Worker
 
-เปิดใช้งาน `workers.dev` หรือผูก Custom Domain ให้ Worker `membertest` หลังตรวจสอบ Secrets และ D1 Binding ครบแล้ว
+`workers.dev` ของ Worker `membertest` ยังถูกปิดไว้จนกว่าจะตั้ง `IDCHOICE_CLIENT_ID`, `IDCHOICE_CLIENT_SECRET` และตรวจทาน Privacy Notice/ข้อกำหนดความปลอดภัยก่อนเปิดให้เข้าถึงสาธารณะ
 
 ## การทดสอบ
 
