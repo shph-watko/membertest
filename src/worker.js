@@ -90,7 +90,7 @@ async function createSession(db, memberId) {
   const tokenHash = base64url(await sha256(token));
   const now = new Date();
   const expires = new Date(now.getTime() + 30*24*60*60*1000).toISOString();
-  await db.prepare("INSERT INTO sessions (token_hash,member_id,created_at,expires_at) VALUES (?,?,?,?)")
+  await db.prepare("INSERT INTO mt_sessions (token_hash,member_id,created_at,expires_at) VALUES (?,?,?,?)")
     .bind(tokenHash, memberId, now.toISOString(), expires).run();
   return token;
 }
@@ -99,7 +99,7 @@ async function currentMember(request, env) {
   if (!token) return null;
   const tokenHash = base64url(await sha256(token));
   const row = await requireDb(env).prepare(
-    "SELECT m.id,m.email,m.display_name,m.membership_status FROM sessions s JOIN members m ON m.id=s.member_id WHERE s.token_hash=? AND s.expires_at>?"
+    "SELECT m.id,m.email,m.display_name,m.membership_status FROM mt_sessions s JOIN mt_members m ON m.id=s.member_id WHERE s.token_hash=? AND s.expires_at>?"
   ).bind(tokenHash, new Date().toISOString()).first();
   return row ? {member:row,tokenHash} : null;
 }
@@ -187,15 +187,15 @@ async function handleRegister(request, env) {
   if (password.length < 12 || password.length > 128) return json(400,{message:"รหัสผ่านต้องมีความยาว 12–128 ตัวอักษร"});
   if (body.acceptedPrivacy !== true) return json(400,{message:"กรุณายอมรับประกาศความเป็นส่วนตัว"});
   const db = requireDb(env);
-  const exists = await db.prepare("SELECT id FROM members WHERE email=?").bind(email).first();
+  const exists = await db.prepare("SELECT id FROM mt_members WHERE email=?").bind(email).first();
   if (exists) return json(409,{message:"อีเมลนี้มีบัญชีแล้ว กรุณาเข้าสู่ระบบ"});
   const salt = crypto.getRandomValues(new Uint8Array(16));
   const passwordHash = await hashPassword(password, salt);
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
-  await db.prepare("INSERT INTO members (id,email,display_name,password_salt,password_hash,membership_status,created_at,updated_at) VALUES (?,?,?,?,?,'registered',?,?)")
-    .bind(id,email,name,base64url(salt),base64url(passwordHash),now,now).run();
-  await db.prepare("DELETE FROM sessions WHERE expires_at<=?").bind(now).run();
+  await db.prepare("INSERT INTO mt_members (id,email,display_name,password_salt,password_hash,membership_status,accepted_privacy_at,privacy_version,created_at,updated_at) VALUES (?,?,?,?,?,'registered',?,?,?,?)")
+    .bind(id,email,name,base64url(salt),base64url(passwordHash),now,'2026-12-29',now,now).run();
+  await db.prepare("DELETE FROM mt_sessions WHERE expires_at<=?").bind(now).run();
   const token = await createSession(db,id);
   return json(201,{ok:true,member:{id,email,display_name:name}},{ "Set-Cookie":cookieHeader(token,30*24*60*60) });
 }
@@ -205,7 +205,7 @@ async function handleLogin(request, env) {
   const email = String(body.email || "").trim().toLowerCase();
   const password = String(body.password || "");
   const db = requireDb(env);
-  const member = await db.prepare("SELECT id,email,display_name,password_salt,password_hash FROM members WHERE email=?").bind(email).first();
+  const member = await db.prepare("SELECT id,email,display_name,password_salt,password_hash FROM mt_members WHERE email=?").bind(email).first();
   if (!member || !password || password.length > 128) return json(401,{message:"อีเมลหรือรหัสผ่านไม่ถูกต้อง"});
   const computed = await hashPassword(password,fromBase64url(member.password_salt));
   if (!equalBytes(computed,fromBase64url(member.password_hash))) return json(401,{message:"อีเมลหรือรหัสผ่านไม่ถูกต้อง"});
@@ -216,14 +216,14 @@ async function handleMe(request, env) {
   const session = await requireMember(request,env);
   if (!session) return json(401,{message:"กรุณาเข้าสู่ระบบ"});
   const db = requireDb(env);
-  const latest = await db.prepare("SELECT id,status,missing_fields_count,requested_at,expires_at FROM identity_requests WHERE member_id=? ORDER BY requested_at DESC LIMIT 1")
+  const latest = await db.prepare("SELECT id,status,missing_fields_count,requested_at,expires_at FROM mt_identity_requests WHERE member_id=? ORDER BY requested_at DESC LIMIT 1")
     .bind(session.member.id).first();
   return json(200,{member:session.member,latestRequest:latest || null});
 }
 async function handleLogout(request, env) {
   if (!sameOrigin(request)) return json(403,{message:"คำขอไม่ถูกต้อง"});
   const session = await currentMember(request,env);
-  if (session) await requireDb(env).prepare("DELETE FROM sessions WHERE token_hash=?").bind(session.tokenHash).run();
+  if (session) await requireDb(env).prepare("DELETE FROM mt_sessions WHERE token_hash=?").bind(session.tokenHash).run();
   return json(200,{ok:true},{ "Set-Cookie":cookieHeader("",0) });
 }
 async function handleCreateIdentityRequest(request, env) {
@@ -231,7 +231,7 @@ async function handleCreateIdentityRequest(request, env) {
   const session = await requireMember(request,env);
   if (!session) return json(401,{message:"กรุณาเข้าสู่ระบบ"});
   const db = requireDb(env);
-  const active = await db.prepare("SELECT id,status FROM identity_requests WHERE member_id=? ORDER BY requested_at DESC LIMIT 1")
+  const active = await db.prepare("SELECT id,status FROM mt_identity_requests WHERE member_id=? ORDER BY requested_at DESC LIMIT 1")
     .bind(session.member.id).first();
   if (active && !["rejected","revoked","expired"].includes(active.status)) {
     return json(409,{message:"มีคำขอ IDCHOICE ที่ยังดำเนินการอยู่หรือได้รับอนุญาตแล้ว"});
@@ -245,9 +245,9 @@ async function handleCreateIdentityRequest(request, env) {
   const id = crypto.randomUUID();
   const now = new Date().toISOString();
   const expires = new Date(Date.now()+24*60*60*1000).toISOString();
-  await db.prepare("INSERT INTO identity_requests (id,member_id,idchoice_request_id,status,missing_fields_count,purpose,requested_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
+  await db.prepare("INSERT INTO mt_identity_requests (id,member_id,idchoice_request_id,status,missing_fields_count,purpose,requested_at,expires_at,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?)")
     .bind(id,session.member.id,payload.request_id,payload.status,Number(payload.missing_fields_count || 0),PURPOSE,now,expires,now,now).run();
-  await db.prepare("UPDATE members SET membership_status='identity_pending',updated_at=? WHERE id=?").bind(now,session.member.id).run();
+  await db.prepare("UPDATE mt_members SET membership_status='identity_pending',updated_at=? WHERE id=?").bind(now,session.member.id).run();
   const labels = statusCopy(payload.status);
   return json(201,{ok:true,request:{id,status:payload.status,statusLabel:labels[0],statusDetail:labels[1]}});
 }
@@ -255,10 +255,10 @@ async function handleRefreshIdentityRequest(request, env, localId) {
   const session = await requireMember(request,env);
   if (!session) return json(401,{message:"กรุณาเข้าสู่ระบบ"});
   const db = requireDb(env);
-  const saved = await db.prepare("SELECT * FROM identity_requests WHERE id=? AND member_id=?").bind(localId,session.member.id).first();
+  const saved = await db.prepare("SELECT * FROM mt_identity_requests WHERE id=? AND member_id=?").bind(localId,session.member.id).first();
   if (!saved) return json(404,{message:"ไม่พบคำขอ"});
   if (new Date(saved.expires_at).getTime() <= Date.now() && !["granted","rejected","revoked"].includes(saved.status)) {
-    await db.prepare("UPDATE identity_requests SET status='expired',encrypted_fields=NULL,updated_at=? WHERE id=?").bind(new Date().toISOString(),saved.id).run();
+    await db.prepare("UPDATE mt_identity_requests SET status='expired',encrypted_fields=NULL,updated_at=? WHERE id=?").bind(new Date().toISOString(),saved.id).run();
     const labels = statusCopy("expired");
     return json(200,{request:{id:saved.id,status:"expired",statusLabel:labels[0],statusDetail:labels[1],fields:[]}});
   }
@@ -285,10 +285,10 @@ async function handleRefreshIdentityRequest(request, env, localId) {
     encrypted = await encryptJson(data.fields || [],env.MEMBER_DATA_ENCRYPTION_KEY);
     consentId = data.consent_id || consentId;
   }
-  await db.prepare("UPDATE identity_requests SET status=?,consent_id=?,missing_fields_count=?,encrypted_fields=?,data_received_at=CASE WHEN ?='granted' AND encrypted_fields IS NULL THEN ? ELSE data_received_at END,last_checked_at=?,updated_at=? WHERE id=?")
+  await db.prepare("UPDATE mt_identity_requests SET status=?,consent_id=?,missing_fields_count=?,encrypted_fields=?,data_received_at=CASE WHEN ?='granted' AND encrypted_fields IS NULL THEN ? ELSE data_received_at END,last_checked_at=?,updated_at=? WHERE id=?")
     .bind(status,consentId,missingFieldsCount,encrypted,status,now,now,now,saved.id).run();
   const memberStatus = status === "granted" ? "active" : status === "revoked" || status === "rejected" ? "registered" : "identity_pending";
-  await db.prepare("UPDATE members SET membership_status=?,updated_at=? WHERE id=?").bind(memberStatus,now,session.member.id).run();
+  await db.prepare("UPDATE mt_members SET membership_status=?,updated_at=? WHERE id=?").bind(memberStatus,now,session.member.id).run();
   const labels = statusCopy(status);
   let fields = [];
   if (encrypted && status === "granted") fields = await decryptJson(encrypted,env.MEMBER_DATA_ENCRYPTION_KEY);
