@@ -1,0 +1,14 @@
+{
+  "name": "membertest",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Member registration app with IDCHOICE consent-based profile data integration on Cloudflare Workers",
+  "scripts": {
+    "test": "node --test",
+    "check": "node --check src/worker.js && node --check test/scopes.test.js"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
