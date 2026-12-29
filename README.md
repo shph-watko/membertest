@@ -1,119 +1,78 @@
 # MemberTest
 
-เว็บแอปสมัครสมาชิกบน Cloudflare Workers พร้อมการขอข้อมูลจาก IDCHOICE ผ่าน Partner API แบบ server-to-server
+เว็บแอปสมัครสมาชิกบน Cloudflare Workers และ D1 ที่เชื่อมต่อ IDCHOICE สำหรับการยืนยันอีเมลด้วย OpenID Connect และการขอข้อมูลผู้ใช้ผ่าน Partner Data API
 
-## สถานะ
+## โครงสร้าง
+- GitHub: `shph-watko/membertest`
+- Cloudflare Worker: `membertest`
+- Cloudflare D1: `membertest` (binding `DB`)
+- IDCHOICE Base URL: `https://idchoice.mywebapp.website`
+- URL: `https://membertest.hr-phonixcenter.workers.dev`
+- Redirect URI: `https://membertest.hr-phonixcenter.workers.dev/auth/idchoice/callback`
 
-- GitHub repository: `shph-watko/membertest`
-- Worker เป้าหมาย: `membertest`
-- D1: `membertest` — ผูกกับ Worker ด้วย Binding `DB` แล้ว
-- Migration `0001_initial.sql`: รันสำเร็จ สร้างตาราง `mt_members`, `mt_identity_requests`, `mt_sessions` โดยไม่แก้ไขตารางเดิม
-- Worker: อัปโหลดรุ่นใหม่แล้ว แต่ `workers.dev` ยังปิดอยู่เพื่อรอการตั้งค่า IDCHOICE และตรวจทาน Privacy Notice
-- Entry point: `src/worker.js`
-- Schema: `migrations/0001_initial.sql` (สร้างตาราง `mt_members`, `mt_sessions`, `mt_identity_requests`)
+## Flow
+1. สมัครบัญชี MemberTest และยอมรับประกาศความเป็นส่วนตัว
+2. กด **ยืนยันตัวตนผ่าน IDCHOICE**
+3. Worker เริ่ม OIDC Authorization Code + PKCE S256; state, nonce และ verifier เก็บฝั่งเซิร์ฟเวอร์
+4. ผู้ใช้เข้าสู่ระบบ IDCHOICE และยืนยัน/อนุญาตการเชื่อมต่อ
+5. Worker แลก code ด้วย Basic auth, ตรวจ RS256/JWKS, issuer, audience, expiry, nonce, state และ UserInfo subject
+6. ผูกบัญชีด้วยอีเมล IDCHOICE ที่ยืนยันแล้ว
+7. ผู้ใช้กดส่งคำขอ Partner Data API แยกต่างหาก และอนุญาตใน IDCHOICE ก่อนอ่านข้อมูล
 
-## ความสามารถในรุ่นแรก
+## Scopes ที่ต้องขออนุมัติ
+- `idc:contact.email.read`
+- `idc:contact.phone.read`
+- `idc:contact.address.read`
+- `idc:education.history.read`
+- `idc:financial.income.read`
 
-1. สมัครบัญชีด้วยชื่อ อีเมล และรหัสผ่าน
-2. เข้าสู่ระบบและสร้าง Session แบบ opaque token ใน HttpOnly, Secure, SameSite cookie
-3. เก็บรหัสผ่านด้วย PBKDF2-HMAC-SHA-256 (310,000 iterations) และ salt แบบสุ่ม
-4. ส่งคำขอ IDCHOICE ผ่าน Cloudflare Worker เท่านั้น
-5. ตรวจสอบสถานะคำขอและดึงข้อมูลเมื่อ IDCHOICE เปลี่ยนเป็น `granted`
-6. เข้ารหัสข้อมูลที่ได้ด้วย AES-GCM ก่อนเก็บใน D1
-7. ลบ ciphertext ของคำขอเมื่อสถานะเป็น `revoked`, `rejected` หรือ `expired`
+มี 12 ฟิลด์ที่ถูกขอ: contact.email, contact.phone, contact.current_address, contact.province, contact.district, contact.subdistrict, contact.postal_code, contact.country, education.previous_education, education.training_courses, financial.monthly_income, financial.additional_income.
 
-## ฟิลด์ที่ร้องขอ
+ผู้ดูแล IDCHOICE ต้องอนุมัติ Scopes ทั้งหมด และผู้ใช้แต่ละรายต้องกดยินยอม จึงจะดึงข้อมูลได้
 
-| Scope | category_key | field_key |
-|---|---|---|
-| `idc:contact.email.read` | `contact` | `email` |
-| `idc:contact.phone.read` | `contact` | `phone` |
-| `idc:contact.address.read` | `contact` | `current_address` |
-| `idc:contact.address.read` | `contact` | `province` |
-| `idc:contact.address.read` | `contact` | `district` |
-| `idc:contact.address.read` | `contact` | `subdistrict` |
-| `idc:contact.address.read` | `contact` | `postal_code` |
-| `idc:contact.address.read` | `contact` | `country` |
-| `idc:education.history.read` | `education` | `previous_education` |
-| `idc:education.history.read` | `education` | `training_courses` |
-| `idc:financial.income.read` | `financial` | `monthly_income` |
-| `idc:financial.income.read` | `financial` | `additional_income` |
+## ตั้งค่า IDCHOICE
+1. สมัคร Partner และรออนุมัติ
+2. ลงทะเบียนแอปเว็บไซต์ด้วย Redirect URI ข้างต้น และรออนุมัติ Redirect URI
+3. ขออนุมัติ Scopes ทั้ง 5 รายการด้านบน
+4. หลังอนุมัติแล้วสร้าง Client Secret ใน Portal และเก็บไว้เป็น Worker Secret
+5. ให้ผู้ดูแล IDCHOICE initialize RS256 OpenID signing key ตามเอกสาร
+6. ตั้ง Worker Secrets: `IDCHOICE_CLIENT_ID`, `IDCHOICE_CLIENT_SECRET`, `MEMBER_DATA_ENCRYPTION_KEY`
 
-รวม 12 ฟิลด์จาก 5 Scopes ตาม Field Catalog ที่ให้มา
-
-## การตั้งค่า Cloudflare
-
-### 1. D1
-
-ใช้ D1 `membertest` ที่เตรียมไว้และผูกเข้ากับ Worker `membertest` ด้วย Binding name:
-
-- Binding: `DB` → database `membertest`
-- Database: `membertest`
-
-จากนั้นรัน SQL ใน `migrations/0001_initial.sql` กับฐานข้อมูลนั้น
-
-**อย่าผูกกับ `idchoice-db` หรือฐานข้อมูลของโปรเจกต์อื่น** ฐานข้อมูลดังกล่าวไม่ได้เป็นของ MemberTest
-
-### 2. Worker Secrets
-
-ตั้งค่า Secrets ต่อไปนี้ใน Worker `membertest`:
-
-- `IDCHOICE_CLIENT_ID`: Client ID จาก Partner Developer Portal
-- `IDCHOICE_CLIENT_SECRET`: Client Secret จาก Partner Developer Portal (ห้ามใส่ใน GitHub หรือ Browser)
-- `MEMBER_DATA_ENCRYPTION_KEY`: คีย์ลับสำหรับเข้ารหัสข้อมูลที่ได้รับจาก IDCHOICE แนะนำให้สร้างค่า random ที่ยาวอย่างน้อย 32 bytes
-
-ตัวอย่างสร้างคีย์บนเครื่องของผู้ดูแล:
-
-```bash
-openssl rand -base64 32
+```sh
+npx wrangler secret put IDCHOICE_CLIENT_ID
+npx wrangler secret put IDCHOICE_CLIENT_SECRET
+npx wrangler secret put MEMBER_DATA_ENCRYPTION_KEY
 ```
 
-โค้ดจะ derive AES-GCM key ด้วย SHA-256 จากค่าของ Secret นี้ ห้ามเปลี่ยน Secret โดยไม่วางแผนย้าย/ถอดรหัสข้อมูลเดิม เพราะ ciphertext เดิมจะถอดรหัสไม่ได้
+สร้าง encryption key แบบสุ่มอย่างน้อย 32 bytes และเก็บสำรอง ห้าม commit secrets ลง GitHub หรือ browser และห้ามเปลี่ยนคีย์โดยไม่ re-encrypt ข้อมูลเก่า
 
-### 3. IDCHOICE Partner Portal
-
-ก่อนใช้งานจริงต้อง:
-1. ได้รับอนุมัติ Partner
-2. ลงทะเบียนแอปและ Redirect URI ตามการตั้งค่าของ Partner Portal (แม้ flow API รุ่นนี้จะส่งคำขอด้วย user email)
-3. ขออนุมัติทั้ง 5 Scopes ที่แสดงในตาราง
-4. สร้าง Client Secret และใส่เป็น Worker Secret
-
-IDCHOICE Base URL ที่อ้างอิงจากเอกสาร: `https://idchoice.mywebapp.website`
-
-### 4. เปิด URL ของ Worker
-
-`workers.dev` ของ Worker `membertest` ยังถูกปิดไว้จนกว่าจะตั้ง `IDCHOICE_CLIENT_ID`, `IDCHOICE_CLIENT_SECRET` และตรวจทาน Privacy Notice/ข้อกำหนดความปลอดภัยก่อนเปิดให้เข้าถึงสาธารณะ
-
-## การทดสอบ
-
-ใช้ Node.js 20 ขึ้นไป:
-
-```bash
-npm test
+## Deploy
+```sh
+npm install
+npx wrangler d1 migrations apply membertest --remote
 npm run check
+npm test
+npx wrangler deploy
 ```
 
-## API ใน Worker
+## Routes
+- `GET /` — หน้าเว็บสมัครสมาชิก
+- `GET /api/health` — health check
+- `POST /api/auth/register` — สมัครบัญชี
+- `POST /api/auth/login` — เข้าสู่ระบบ
+- `POST /api/auth/logout` — ออกจากระบบ
+- `GET /api/me` — ข้อมูลสมาชิก/คำขอล่าสุด
+- `GET /auth/idchoice` — เริ่ม OIDC
+- `GET /auth/idchoice/callback` — ตรวจ callback และผูกบัญชี
+- `POST /api/idchoice/requests` — ส่งคำขอข้อมูล (ต้องยืนยัน IDCHOICE แล้ว)
+- `GET /api/idchoice/requests/:id` — ตรวจ consent status และอ่านข้อมูลเมื่อ granted
 
-| Method | Path | รายละเอียด |
-|---|---|---|
-| GET | `/` | หน้าเว็บสมัครสมาชิก |
-| GET | `/api/health` | Health check |
-| POST | `/api/auth/register` | สมัครบัญชี MemberTest |
-| POST | `/api/auth/login` | เข้าสู่ระบบ |
-| POST | `/api/auth/logout` | ออกจากระบบ |
-| GET | `/api/me` | ข้อมูลบัญชีและคำขอล่าสุด |
-| POST | `/api/idchoice/requests` | สร้างคำขอ IDCHOICE |
-| GET | `/api/idchoice/requests/:id` | ตรวจสถานะและรับข้อมูลเมื่ออนุญาต |
+## Security
+- Client Secret ใช้ใน Worker เท่านั้น
+- OIDC ใช้ state, nonce, PKCE S256, browser binding cookie, RS256/JWKS verification และ claims validation
+- Partner Data API เรียกจาก Worker เท่านั้น
+- ข้อมูลที่ได้รับเข้ารหัส AES-GCM ก่อนเก็บใน D1
+- rejected/revoked/expired จะลบ ciphertext
+- การเพิกถอนหยุดการเข้าถึงในอนาคต แต่ไม่สามารถเรียกคืนสำเนาข้อมูลเดิมได้
 
-## ข้อควรทำก่อนเปิดใช้งานจริง
-
-- ประกาศความเป็นส่วนตัวในหน้าเว็บเป็นฉบับเตรียมใช้งาน ต้องกรอกชื่อผู้ควบคุมข้อมูล ช่องทางติดต่อ ระยะเวลาเก็บรักษา และช่องทางใช้สิทธิให้ครบ
-- กำหนดขั้นตอนยืนยันอีเมลก่อนเปิดรับสมัครจริง เพื่อป้องกันการผูกบัญชี MemberTest กับอีเมล IDCHOICE ของบุคคลอื่น
-- กำหนดระยะเวลาเก็บรักษาและงานลบข้อมูลตามนโยบายของผู้ควบคุมข้อมูล
-- เพิ่มกลไกเปลี่ยน/รีเซ็ตรหัสผ่าน และการจัดการบัญชี
-- ตรวจสอบสิทธิ Scope ทั้งหมดใน Partner Portal และทดสอบกับบัญชี IDCHOICE ทดสอบก่อนเปิดใช้จริง
-- เพิ่ม rate limiting / bot protection และทดสอบสถานะ revoked จาก IDCHOICE
-- ตรวจสอบนโยบายความปลอดภัยและการคุ้มครองข้อมูลส่วนบุคคลที่เกี่ยวข้องก่อน production
-
-รุ่นนี้เป็น MVP สำหรับการทดสอบ flow และยังไม่ควรเปิดรับข้อมูลจริงจนกว่าจะทำรายการข้างต้นครบ
+ประกาศความเป็นส่วนตัวในหน้าเว็บยังต้องกรอกชื่อผู้ควบคุมข้อมูล ช่องทางติดต่อ ระยะเวลาเก็บรักษา และช่องทางใช้สิทธิให้ครบก่อนรับข้อมูลจริง
