@@ -38,8 +38,9 @@ function securityHeaders() {
     "Strict-Transport-Security":"max-age=31536000; includeSubDomains"
   };
 }
-function cookieHeader(token, maxAge) {
-  return "mt_session=" + token + "; HttpOnly; Secure; SameSite=Lax; Path=/; Max-Age=" + maxAge;
+function cookieHeader(token, maxAge, request) {
+  const secure = !request || new URL(request.url).protocol === "https:" ? "; Secure" : "";
+  return "mt_session=" + token + "; HttpOnly" + secure + "; SameSite=Lax; Path=/; Max-Age=" + maxAge;
 }
 function readCookie(request, name) {
   const raw = request.headers.get("Cookie") || "";
@@ -197,7 +198,7 @@ async function handleRegister(request, env) {
     .bind(id,email,name,base64url(salt),base64url(passwordHash),now,'2026-12-29',now,now).run();
   await db.prepare("DELETE FROM mt_sessions WHERE expires_at<=?").bind(now).run();
   const token = await createSession(db,id);
-  return json(201,{ok:true,member:{id,email,display_name:name}},{ "Set-Cookie":cookieHeader(token,30*24*60*60) });
+  return json(201,{ok:true,member:{id,email,display_name:name}},{ "Set-Cookie":cookieHeader(token,30*24*60*60,request) });
 }
 async function handleLogin(request, env) {
   if (!sameOrigin(request)) return json(403,{message:"คำขอไม่ถูกต้อง"});
@@ -210,7 +211,7 @@ async function handleLogin(request, env) {
   const computed = await hashPassword(password,fromBase64url(member.password_salt));
   if (!equalBytes(computed,fromBase64url(member.password_hash))) return json(401,{message:"อีเมลหรือรหัสผ่านไม่ถูกต้อง"});
   const token = await createSession(db,member.id);
-  return json(200,{ok:true,member:{id:member.id,email:member.email,display_name:member.display_name}},{ "Set-Cookie":cookieHeader(token,30*24*60*60) });
+  return json(200,{ok:true,member:{id:member.id,email:member.email,display_name:member.display_name}},{ "Set-Cookie":cookieHeader(token,30*24*60*60,request) });
 }
 async function handleMe(request, env) {
   const session = await requireMember(request,env);
@@ -224,7 +225,7 @@ async function handleLogout(request, env) {
   if (!sameOrigin(request)) return json(403,{message:"คำขอไม่ถูกต้อง"});
   const session = await currentMember(request,env);
   if (session) await requireDb(env).prepare("DELETE FROM mt_sessions WHERE token_hash=?").bind(session.tokenHash).run();
-  return json(200,{ok:true},{ "Set-Cookie":cookieHeader("",0) });
+  return json(200,{ok:true},{ "Set-Cookie":cookieHeader("",0,request) });
 }
 async function handleCreateIdentityRequest(request, env) {
   if (!sameOrigin(request)) return json(403,{message:"คำขอไม่ถูกต้อง"});
@@ -427,10 +428,10 @@ async function finishIdchoiceLogin(request,env) {
     return fail(409,"ไม่สามารถเชื่อมต่ออีเมลนี้กับบัญชีสมาชิกได้");
   }
   const sessionToken=await createSession(db,member.id);
-  return new Response(null,{status:302,headers:{
-    "Location":"/","Cache-Control":"no-store","Referrer-Policy":"no-referrer",
-    "Set-Cookie":[cookieHeader(sessionToken,30*24*60*60),clearCookie].join(", ")
-  }});
+  const headers=new Headers({"Location":"/","Cache-Control":"no-store","Referrer-Policy":"no-referrer"});
+  headers.append("Set-Cookie",cookieHeader(sessionToken,30*24*60*60,request));
+  headers.append("Set-Cookie",clearCookie);
+  return new Response(null,{status:302,headers});
 }
 
 async function route(request, env) {
